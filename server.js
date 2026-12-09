@@ -273,6 +273,13 @@ wss.on('connection',ws=>{
           if(typeof data.latitude!=='number' || typeof data.longitude!=='number' || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude) || Math.abs(data.latitude)>90 || Math.abs(data.longitude)>180) throw new Error('gps');
         } else if(data.type==='bark_status') {
           outgoing = {...normalizeBarkStatus(data), device_id:d.device_id};
+                } else if (data.type === 'camera_status') {
+          if (data.cameraMode !== 'day' && data.cameraMode !== 'night') return;
+          outgoing = {
+            type: 'camera_status',
+            cameraMode: data.cameraMode,
+            device_id: d.device_id,
+          };
         } else return;
         // Persistence goes through authenticated HTTP API and durable CM5 outbox.
         for(const viewer of sensorSubscribers(d)) send(viewer,outgoing);
