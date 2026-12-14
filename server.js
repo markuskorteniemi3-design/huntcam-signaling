@@ -14,6 +14,12 @@ const bucketName = process.env.FIREBASE_STORAGE_BUCKET;
 if (!bucketName) throw new Error('FIREBASE_STORAGE_BUCKET missing');
 initializeApp({credential:applicationDefault(), storageBucket:bucketName});
 const db = getFirestore(), bucket = getStorage().bucket();
+const {createPushBridge} = require('./huntcam_push');
+const pushBridge = createPushBridge({
+  db, Timestamp,
+  enabled: process.env.HUNTCAM_PUSH_ENABLED === 'true',
+  collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications',
+});
 const json = (res, status, body) => {res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'}); res.end(JSON.stringify(body));};
 async function readJson(req) {
   let size=0; const chunks=[];
@@ -105,6 +111,12 @@ async function upload(req, ref, kind, d, id) {
   const url=`https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodeURIComponent(path)}?alt=media&token=${encodeURIComponent(token.split(',')[0])}`;
   await ref.update({[kind+'_url']:url, [kind+'_storage_path']:path, updated_at:Timestamp.now(),
     ...(['video_long','video_3m'].includes(kind) ? {[kind+'_state']:'uploaded'} : {})});
+  // Photo is already stored; enqueue its notification without waiting for video.
+  // Queue failures must not turn a successfully persisted upload into a failure.
+  if (kind === 'image') {
+    try { await pushBridge.deliver(id); }
+    catch (error) { console.error('Push queue retry:', error.code || error.name); }
+  }
   return 200;
 }
 const server=http.createServer(async(req,res)=>{
@@ -157,8 +169,13 @@ const server=http.createServer(async(req,res)=>{
           ? {video_long_state:'recording', video_long_requested:false, video_long_url:'', video_3m_state:'recording', video_3m_requested:false, video_3m_url:''}
           : {})};
       if(n.location) doc.location=new GeoPoint(...n.location);
-      try {await db.collection('detections').doc(id).create(doc);}
-      catch(e) {if(Number(e.code)!==6 && e.code!=='already-exists') throw e;}
+      await db.runTransaction(async transaction => {
+        const ref = db.collection('detections').doc(id);
+        const existing = await transaction.get(ref);
+        if (existing.exists) return;
+        transaction.create(ref, doc);
+        pushBridge.stage(transaction, id, doc);
+      });
       return json(res,200,{id});
     }
     if (longVideo) {
@@ -299,6 +316,8 @@ wss.on('connection',ws=>{
     if(ws.role==='video') for(const viewer of group(ws.device,'viewer')) send(viewer,{type:'video_offline'});
   });
 });
+const pushSweep = setInterval(() => { void pushBridge.sweep(); }, 5000);
+server.on('close', () => clearInterval(pushSweep));
 const videoSweep = setInterval(sweepExpiredVideos, 5 * 60 * 1000);
 server.on('close', () => clearInterval(videoSweep));
 const heartbeat=setInterval(()=>{for(const ws of wss.clients){if(!ws.isAlive) ws.terminate(); else {ws.isAlive=false;ws.ping();}}},30000);
