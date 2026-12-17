@@ -3,6 +3,8 @@ const crypto = require('node:crypto');
 const map = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 const fail = (status,code) => {throw Object.assign(new Error(code),{httpStatus:status,errorCode:code});};
 const idOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(id);
+const profileName = (value,fallback='Koira') => typeof value==='string'&&value.trim() ? value
+  : typeof fallback==='string'&&fallback.trim() ? fallback.trim().slice(0,60) : 'Koira';
 const text = (v,max=60,empty=false) => {
   if(typeof v!=='string'||(!empty&&!v.trim())||v.trim().length>max||/[\x00-\x1f\x7f]/.test(v))fail(400,'invalid_dog');
   return v.trim();
@@ -44,11 +46,11 @@ function createDogManager({db,Timestamp,devices,cameraList,now=Date.now}) {
           active.push(dog);
         }
         linked[device.device_id]=dog?.id||null;
-        if(dog)names[device.device_id]={dog_name:dog.name};
+        if(dog){dog.name=profileName(dog.name,label);names[device.device_id]={dog_name:dog.name};}
       }
       for(const dog of active) {
         const ids=Object.keys(linked).filter(id=>linked[id]===dog.id).sort();
-        changed.set(dog.id,{...dog,device_ids:ids,device_id:ids[0]||''});
+        changed.set(dog.id,{...dog,name:profileName(dog.name),device_ids:ids,device_id:ids[0]||''});
       }
       for(const dog of changed.values()) {
         const {id,ref,...data}=dog;tx.set(ref,data,{merge:true});
@@ -78,6 +80,7 @@ function createDogManager({db,Timestamp,devices,cameraList,now=Date.now}) {
     const targetOld=rows.find(d=>d.id===target.id);
     const ids=archive?[]:(values.device_ids||deviceIds(targetOld||{})).filter(id=>devices.get(id)?.owner_uid===uid);
     const next={...(targetOld||{}),...values,device_ids:ids,device_id:ids[0]||'',updated_at:Timestamp.fromMillis(now()),archived:archive};
+    next.name=profileName(next.name);
     const edits=new Map([[target.id,{...target,...next}]]);
     for(const device of ownDevices(uid)) {
       const id=device.device_id;
