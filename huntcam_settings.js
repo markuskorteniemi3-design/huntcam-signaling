@@ -34,6 +34,24 @@ function batteryReading(data, now) {
     throw new Error('Stale battery measurement');
   return {battery_percent: pct, battery_measured_at_ms: measured};
 }
+function telemetryReading(data, now) {
+  const result = {};
+  if (Object.hasOwn(data,'battery_percent')) Object.assign(result,batteryReading(data,now));
+  for (const key of ['firmware_version','network_type','signal_dbm']) {
+    if (!Object.hasOwn(data,key)) continue;
+    const value = data[key];
+    if (key === 'signal_dbm' ? !Number.isFinite(value) || value < -140 || value > -20
+        : typeof value !== 'string' || !value.trim() || value.length > 60 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Invalid device metadata');
+    if (key === 'network_type' && !['2G','3G','4G','5G','WiFi','Ethernet'].includes(value)) throw new Error('Invalid network type');
+    result[key] = value;
+  }
+  if (!Object.keys(result).length) throw new Error('Missing device telemetry');
+  const at = data.measured_at_ms ?? now;
+  if (!Number.isFinite(at) || at > now + 30000 || at < now - 180000) throw new Error('Stale device telemetry');
+  if (Object.hasOwn(result,'signal_dbm')) result.signal_measured_at_ms = at;
+  result.telemetry_at_ms = at;
+  return result;
+}
 
 // Device status is based on authenticated CM5 connections, never phone presence.
 // No percentage is estimated from runtime or invented if there is no sensor.
@@ -54,6 +72,11 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
   function battery(d, data) {
     Object.assign(state(d), batteryReading(data, now())); seen(d);
   }
+  function report(d, data) {
+    const values = telemetryReading(data,now());
+    Object.assign(state(d),values); seen(d);
+    return values;
+  }
   async function flush(d) {
     const s = state(d), clock = now();
     const userRef = db.collection('users').doc(d.owner_uid);
@@ -72,6 +95,8 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
         next.battery_percent = s.battery_percent;
         next.battery_measured_at_ms = s.battery_measured_at_ms;
       }
+      for (const key of ['firmware_version','network_type','signal_dbm','signal_measured_at_ms','telemetry_at_ms'])
+        if (s[key] !== undefined) next[key] = s[key];
       const notices = [];
       const label = dogName(user, d.device_id, d.dog_name);
       if (online) next.offline_alerted = false;
@@ -131,6 +156,6 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
       }
     } finally { busy = false; }
   }
-  return {connected, seen, battery, sweep, flush};
+  return {connected, seen, battery, report, sweep, flush};
 }
-module.exports = {preferences, allowsAnimal, dogName, batteryReading, createDeviceMonitor};
+module.exports = {preferences, allowsAnimal, dogName, batteryReading, telemetryReading, createDeviceMonitor};

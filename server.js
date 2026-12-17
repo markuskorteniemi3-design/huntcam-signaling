@@ -24,6 +24,12 @@ const deviceMonitor = createDeviceMonitor({db, Timestamp, devices,
   enabled: process.env.HUNTCAM_PUSH_ENABLED === 'true',
   collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications',
   recordHistory: notificationHistory.record});
+const {createCameraProbe, createCameraManager, createCameraHandler} = require('./huntcam_cameras');
+const cameraConnections = d => [...wss.clients].filter(ws => ws.device?.device_id === d.device_id);
+const cameraManager = createCameraManager({db, devices, connections: cameraConnections,
+  probe: createCameraProbe({connections: cameraConnections})});
+const cameraHandler = createCameraHandler({manager: cameraManager,
+  verifyIdToken: token => getAuth().verifyIdToken(token, true)});
 const {createPushBridge} = require('./huntcam_push');
 const pushBridge = createPushBridge({
   db, Timestamp,
@@ -140,11 +146,15 @@ const server=http.createServer(async(req,res)=>{
       await notificationHandler(req, res, url);
       return;
     }
+    if (path === '/api/cameras' || path.startsWith('/api/cameras/')) {
+      await cameraHandler(req,res,url);
+      return;
+    }
     if (path === '/api/device-status') {
       const d = deviceForRequest(req);
       if (!d) return json(res, 401, {error:'Unauthorized'});
       if (req.method !== 'POST') return json(res, 405, {error:'Method not allowed'});
-      deviceMonitor.battery(d, await readJson(req));
+      deviceMonitor.report(d, await readJson(req));
       await deviceMonitor.flush(d);
       return json(res, 200, {ok:true});
     }
@@ -318,9 +328,9 @@ wss.on('connection',ws=>{
       if(ws.role==='sensor') {
         let outgoing = data;
         if(data.type==='device_status') {
-          deviceMonitor.battery(d, data);
+          const telemetry = deviceMonitor.report(d, data);
           outgoing = {type:'device_status', device_id:d.device_id,
-            battery_percent:data.battery_percent};
+            ...telemetry};
         } else if(data.type==='detection') normalizeDetection(data);
         else if(data.type==='location') {
           if(typeof data.latitude!=='number' || typeof data.longitude!=='number' || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude) || Math.abs(data.latitude)>90 || Math.abs(data.longitude)>180) throw new Error('gps');
