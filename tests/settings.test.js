@@ -150,17 +150,18 @@ async function serverFixture() {
       if(id==='./core')return core;
       if(id==='./huntcam_push')return {createPushBridge};
       if(id==='./huntcam_history')return require('../huntcam_history');
+      if(id==='./huntcam_cameras')return require('../huntcam_cameras');
       if(id==='./huntcam_settings')return {createDeviceMonitor:opts=>createDeviceMonitor({...opts,now:f.now}),
         dogName:require('../huntcam_settings').dogName};
       return require(id);
     }};
   vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../server.js'),'utf8'),sandbox);
   await new Promise(resolve=>setImmediate(resolve));
-  async function request(headers,body) {
+  async function request(headers,body,path='/api/device-status',method='POST') {
     const req=Readable.from([Buffer.from(JSON.stringify(body))]);
-    Object.assign(req,{url:'/api/device-status',method:'POST',headers,setTimeout(){}});
+    Object.assign(req,{url:path,method,headers,setTimeout(){}});
     let response;
-    const res={headersSent:false,writeHead(status){this.status=status;this.headersSent=true;},
+    const res={headersSent:false,setHeader(){},writeHead(status){this.status=status;this.headersSent=true;},
       end(data){response={status:this.status,data:JSON.parse(data)};}};
     await handler(req,res);return response;
   }
@@ -191,4 +192,18 @@ test('a live viewer cannot forge camera battery telemetry', async () => {
   const f=await serverFixture();const v=await f.viewer();
   await v.message({type:'device_status',battery_percent:5});
   assert.equal(f.records.get('users/owner').huntcam_devices[f.device.device_id].battery_percent,undefined);
+});
+test('real server mounts the camera API with user authentication', async () => {
+  const f=await serverFixture();
+  assert.equal((await f.request({}, {}, '/api/cameras', 'GET')).status,401);
+  assert.equal((await f.request({authorization:'Bearer cm5-secret'}, {}, '/api/cameras', 'GET')).status,401);
+});
+test('real device status endpoint accepts firmware metadata without inventing battery', async () => {
+  const f=await serverFixture();
+  const result=await f.request({'x-huntcam-device':f.device.device_id,authorization:'Bearer cm5-secret'},
+    {firmware_version:'CM5-test',network_type:'4G',signal_dbm:-95});
+  assert.equal(result.status,200);
+  const state=f.records.get('users/owner').huntcam_devices[f.device.device_id];
+  assert.equal(state.firmware_version,'CM5-test');assert.equal(state.signal_dbm,-95);
+  assert.equal(state.battery_percent,undefined);
 });
