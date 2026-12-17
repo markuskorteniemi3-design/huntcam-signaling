@@ -149,6 +149,7 @@ async function serverFixture() {
       }})};
       if(id==='./core')return core;
       if(id==='./huntcam_push')return {createPushBridge};
+      if(id==='./huntcam_history')return require('../huntcam_history');
       if(id==='./huntcam_settings')return {createDeviceMonitor:opts=>createDeviceMonitor({...opts,now:f.now}),
         dogName:require('../huntcam_settings').dogName};
       return require(id);
