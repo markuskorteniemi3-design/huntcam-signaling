@@ -38,7 +38,7 @@ function batteryReading(data, now) {
 // Device status is based on authenticated CM5 connections, never phone presence.
 // No percentage is estimated from runtime or invented if there is no sensor.
 function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_push_notifications',
-    now = Date.now}) {
+    now = Date.now, recordHistory = null}) {
   const booted = now();
   const status = new Map();
   let busy = false;
@@ -106,9 +106,16 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
         if (!exists) queued.push([ref, {notification_title: title, notification_text: text,
           notification_sound: 'default', notification_image_url: '',
           initial_page_name: 'ASETUKSETHallinta', parameter_data: '{}',
-          user_refs: 'users/' + d.owner_uid, timestamp: Timestamp.fromMillis(clock)}]);
+          user_refs: 'users/' + d.owner_uid, timestamp: Timestamp.fromMillis(clock)}, id, {
+            category: kind === 'offline' ? 'connection' : 'battery',
+            device_id: d.device_id, dog_name: label,
+            ...(kind === 'battery' ? {battery_percent: pct} : {}),
+          }]);
       }
-      for (const [ref, payload] of queued) tx.create(ref, payload);
+      for (const [ref, payload, id, details] of queued) {
+        tx.create(ref, payload);
+        if (recordHistory) recordHistory(tx, d.owner_uid, id, payload, details);
+      }
       if (JSON.stringify(next) !== JSON.stringify(old))
         tx.set(userRef, {huntcam_devices: {[d.device_id]: next}}, {merge: true});
       return next;

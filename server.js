@@ -5,7 +5,7 @@ const {pipeline} = require('stream/promises');
 const {Transform} = require('stream');
 const WebSocket = require('ws');
 const {initializeApp, applicationDefault} = require('firebase-admin/app');
-const {getFirestore, Timestamp, GeoPoint, FieldValue} = require('firebase-admin/firestore');
+const {getFirestore, Timestamp, GeoPoint, FieldValue, FieldPath} = require('firebase-admin/firestore');
 const {getStorage} = require('firebase-admin/storage');
 const {getAuth} = require('firebase-admin/auth');
 const {deviceRegistry, authenticateDevice, observationId, normalizeDetection} = require('./core');
@@ -14,15 +14,22 @@ const bucketName = process.env.FIREBASE_STORAGE_BUCKET;
 if (!bucketName) throw new Error('FIREBASE_STORAGE_BUCKET missing');
 initializeApp({credential:applicationDefault(), storageBucket:bucketName});
 const db = getFirestore(), bucket = getStorage().bucket();
+const {createNotificationHistory, createNotificationHandler} = require('./huntcam_history');
+const notificationHistory = createNotificationHistory({db, Timestamp, FieldPath,
+  queue: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications'});
+const notificationHandler = createNotificationHandler({history: notificationHistory,
+  verifyIdToken: token => getAuth().verifyIdToken(token)});
 const {createDeviceMonitor, dogName} = require('./huntcam_settings');
 const deviceMonitor = createDeviceMonitor({db, Timestamp, devices,
   enabled: process.env.HUNTCAM_PUSH_ENABLED === 'true',
-  collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications'});
+  collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications',
+  recordHistory: notificationHistory.record});
 const {createPushBridge} = require('./huntcam_push');
 const pushBridge = createPushBridge({
   db, Timestamp,
   enabled: process.env.HUNTCAM_PUSH_ENABLED === 'true',
   collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications',
+  recordHistory: notificationHistory.record,
 });
 const json = (res, status, body) => {res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'}); res.end(JSON.stringify(body));};
 async function readJson(req) {
@@ -126,8 +133,13 @@ async function upload(req, ref, kind, d, id) {
 const server=http.createServer(async(req,res)=>{
   req.setTimeout(120000,()=>req.destroy());
   try {
-    const path=new URL(req.url,'http://localhost').pathname;
+    const url=new URL(req.url,'http://localhost');
+    const path=url.pathname;
     if(path==='/health') return json(res,200,{status:'ok',version:'huntcam-storage-1'});
+    if (path === '/api/notifications' || path.startsWith('/api/notifications/')) {
+      await notificationHandler(req, res, url);
+      return;
+    }
     if (path === '/api/device-status') {
       const d = deviceForRequest(req);
       if (!d) return json(res, 401, {error:'Unauthorized'});

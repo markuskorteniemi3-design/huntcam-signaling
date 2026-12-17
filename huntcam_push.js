@@ -4,7 +4,7 @@ const {allowsAnimal, dogName} = require('./huntcam_settings');
 // A durable queue bridge to FlutterFlow's deployed recipient-specific sender.
 // No FCM credentials or registration tokens are sent to the camera.
 function createPushBridge({db, Timestamp, enabled, collection = 'ff_push_notifications',
-                           page = 'HavainnonYksityiskohdat', now = Date.now}) {
+                           page = 'HavainnonYksityiskohdat', now = Date.now, recordHistory = null}) {
   const jobs = db.collection('huntcam_push_outbox');
   let busy = false;
 
@@ -79,7 +79,12 @@ function createPushBridge({db, Timestamp, enabled, collection = 'ff_push_notific
       data.dog_name = dogName(user, data.device_id, data.dog_name);
       if (!data.image_url && (job.data().not_before?.toMillis?.() ?? 0) > now())
         return 'waiting_photo';
-      tx.create(noticeRef, payload(id, data));
+      const noticePayload = payload(id, data);
+      tx.create(noticeRef, noticePayload);
+      if (recordHistory) recordHistory(tx, data.owner_uid, 'huntcam_' + id, noticePayload, {
+        category: 'animal', observation_id: id, device_id: data.device_id,
+        dog_name: data.dog_name, location: data.location,
+      });
       tx.update(jobRef, {pending: false, state: 'queued', queued_at: Timestamp.fromMillis(now())});
       return 'queued';
     });
