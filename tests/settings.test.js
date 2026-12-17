@@ -151,6 +151,7 @@ async function serverFixture() {
       if(id==='./huntcam_push')return {createPushBridge};
       if(id==='./huntcam_history')return require('../huntcam_history');
       if(id==='./huntcam_cameras')return require('../huntcam_cameras');
+      if(id==='./huntcam_dogs')return require('../huntcam_dogs');
       if(id==='./huntcam_settings')return {createDeviceMonitor:opts=>createDeviceMonitor({...opts,now:f.now}),
         dogName:require('../huntcam_settings').dogName};
       return require(id);
@@ -206,4 +207,9 @@ test('real device status endpoint accepts firmware metadata without inventing ba
   const state=f.records.get('users/owner').huntcam_devices[f.device.device_id];
   assert.equal(state.firmware_version,'CM5-test');assert.equal(state.signal_dbm,-95);
   assert.equal(state.battery_percent,undefined);
+});
+test('real server mounts the dog API and rejects a device token as user identity', async () => {
+  const f=await serverFixture();
+  assert.equal((await f.request({}, {}, '/api/dogs', 'GET')).status,401);
+  assert.equal((await f.request({authorization:'Bearer cm5-secret'}, {}, '/api/dogs', 'GET')).status,401);
 });
