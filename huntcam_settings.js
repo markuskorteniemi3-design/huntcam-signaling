@@ -22,6 +22,9 @@ function allowsAnimal(user, animal) {
   return p.animal && (p.targets === null || p.targets.some(value => species(value) === species(animal)));
 }
 function dogName(user, deviceId, fallback) {
+  const p = map(user.huntcam_preferences);
+  if(Object.hasOwn(map(p.device_dog_ids),deviceId) && p.device_dog_ids[deviceId] === null)
+    return name(map(preferences(user).names[deviceId]).camera_name) || 'Kamera';
   return name(map(preferences(user).names[deviceId]).dog_name) || name(fallback) || 'Koira';
 }
 function batteryReading(data, now) {
@@ -77,6 +80,12 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
     Object.assign(state(d),values); seen(d);
     return values;
   }
+  function location(d,data) {
+    const lat=data.latitude,lng=data.longitude,age=data.gps_fix_age_ms;
+    if(!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180)throw new Error('Invalid GPS');
+    const known=Number.isFinite(age)&&age>=0&&age<=365*24*3600000&&!(lat===0&&lng===0);
+    Object.assign(state(d),{gps_fix_at_ms:known?now()-age:null});seen(d);
+  }
   async function flush(d) {
     const s = state(d), clock = now();
     const userRef = db.collection('users').doc(d.owner_uid);
@@ -95,7 +104,7 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
         next.battery_percent = s.battery_percent;
         next.battery_measured_at_ms = s.battery_measured_at_ms;
       }
-      for (const key of ['firmware_version','network_type','signal_dbm','signal_measured_at_ms','telemetry_at_ms'])
+      for (const key of ['firmware_version','network_type','signal_dbm','signal_measured_at_ms','telemetry_at_ms','gps_fix_at_ms'])
         if (s[key] !== undefined) next[key] = s[key];
       const notices = [];
       const label = dogName(user, d.device_id, d.dog_name);
@@ -156,6 +165,6 @@ function createDeviceMonitor({db, Timestamp, devices, enabled, collection = 'ff_
       }
     } finally { busy = false; }
   }
-  return {connected, seen, battery, report, sweep, flush};
+  return {connected, seen, battery, report, location, sweep, flush};
 }
 module.exports = {preferences, allowsAnimal, dogName, batteryReading, telemetryReading, createDeviceMonitor};

@@ -58,7 +58,7 @@ function createCameraProbe({connections, timeoutMs = 4000, now = Date.now}) {
   };
 }
 
-function createCameraManager({db, devices, connections = () => [], probe, now = Date.now}) {
+function createCameraManager({db, devices, connections = () => [], probe, dogManager = null, now = Date.now}) {
   const own = (uid, id) => {
     const d = devices.get(id);
     if (!d || d.owner_uid !== uid) fail(404);
@@ -73,7 +73,8 @@ function createCameraManager({db, devices, connections = () => [], probe, now = 
       const status = object(object(user.huntcam_devices)[d.device_id]), custom = object(names[d.device_id]);
       const roles = [...new Set(connections(d).filter(ws => ws.readyState === 1 && ['sensor','video'].includes(ws.role)).map(ws => ws.role))];
       const camera = {device_id: d.device_id, camera_name: display(custom.camera_name) || d.device_id,
-        dog_name: display(custom.dog_name) || display(d.dog_name), active: active === d.device_id,
+        dog_id: typeof object(prefs.device_dog_ids)[d.device_id] === 'string' ? object(prefs.device_dog_ids)[d.device_id] : null,
+        dog_name: Object.hasOwn(object(prefs.device_dog_ids),d.device_id) && object(prefs.device_dog_ids)[d.device_id] === null ? '' : display(custom.dog_name) || display(d.dog_name), active: active === d.device_id,
         online: roles.length > 0, sensor_connected: roles.includes('sensor'), video_connected: roles.includes('video'),
         last_seen_at_ms: Number(status.last_seen_at_ms) || null};
       if (Number.isFinite(status.battery_percent) && status.battery_percent >= 0 && status.battery_percent <= 100 && Number.isFinite(status.battery_measured_at_ms)) {
@@ -85,13 +86,17 @@ function createCameraManager({db, devices, connections = () => [], probe, now = 
       if (Number.isFinite(status.signal_measured_at_ms)) camera.signal_measured_at_ms = status.signal_measured_at_ms;
       if (typeof status.network_type === 'string') camera.network_type = status.network_type;
       if (Number.isFinite(status.telemetry_at_ms)) camera.telemetry_at_ms = status.telemetry_at_ms;
+      if (Number.isFinite(status.gps_fix_at_ms)) camera.gps_fix_at_ms = status.gps_fix_at_ms;
+      camera.gps_fresh = Number.isFinite(status.gps_fix_at_ms) && now() >= status.gps_fix_at_ms && now()-status.gps_fix_at_ms <= 45000;
       return camera;
     })};
   }
   async function update(uid, id, patch) {
     own(uid, id);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length ||
-        Object.keys(patch).some(k => !['camera_name','dog_name','active'].includes(k))) fail(400);
+        Object.keys(patch).some(k => !['camera_name','dog_name','dog_id','active'].includes(k))) fail(400);
+    if(Object.hasOwn(patch,'dog_id') && (Object.hasOwn(patch,'dog_name') ||
+        (patch.dog_id !== null && (typeof patch.dog_id !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(patch.dog_id))))) fail(400);
     const prefs = {}, names = {};
     for (const key of ['camera_name','dog_name']) if (Object.hasOwn(patch,key)) names[key] = label(patch[key]);
     if (Object.keys(names).length) prefs.device_names = {[id]: names};
@@ -99,6 +104,8 @@ function createCameraManager({db, devices, connections = () => [], probe, now = 
       if (patch.active !== true) fail(400);
       prefs.active_device_id = id;
     }
+    if(dogManager) {await dogManager.cameraUpdate(uid,id,{...patch,...names});return list(uid);}
+    if(Object.hasOwn(patch,'dog_id'))fail(400);
     await db.collection('users').doc(uid).set({huntcam_preferences: prefs}, {merge: true});
     return list(uid);
   }

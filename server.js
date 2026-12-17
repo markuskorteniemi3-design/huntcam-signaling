@@ -26,7 +26,11 @@ const deviceMonitor = createDeviceMonitor({db, Timestamp, devices,
   recordHistory: notificationHistory.record});
 const {createCameraProbe, createCameraManager, createCameraHandler} = require('./huntcam_cameras');
 const cameraConnections = d => [...wss.clients].filter(ws => ws.device?.device_id === d.device_id);
+const {createDogManager,createDogHandler} = require('./huntcam_dogs');
+const dogManager = createDogManager({db,Timestamp,devices,cameraList:uid=>cameraManager.list(uid)});
+const dogHandler = createDogHandler({manager:dogManager,verifyIdToken:token=>getAuth().verifyIdToken(token,true)});
 const cameraManager = createCameraManager({db, devices, connections: cameraConnections,
+  dogManager,
   probe: createCameraProbe({connections: cameraConnections})});
 const cameraHandler = createCameraHandler({manager: cameraManager,
   verifyIdToken: token => getAuth().verifyIdToken(token, true)});
@@ -148,6 +152,10 @@ const server=http.createServer(async(req,res)=>{
     }
     if (path === '/api/cameras' || path.startsWith('/api/cameras/')) {
       await cameraHandler(req,res,url);
+      return;
+    }
+    if (path === '/api/dogs' || path.startsWith('/api/dogs/')) {
+      await dogHandler(req,res,url);
       return;
     }
     if (path === '/api/device-status') {
@@ -334,6 +342,7 @@ wss.on('connection',ws=>{
         } else if(data.type==='detection') normalizeDetection(data);
         else if(data.type==='location') {
           if(typeof data.latitude!=='number' || typeof data.longitude!=='number' || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude) || Math.abs(data.latitude)>90 || Math.abs(data.longitude)>180) throw new Error('gps');
+          deviceMonitor.location(d,data);
         } else if(data.type==='bark_status') {
           outgoing = {...normalizeBarkStatus(data), device_id:d.device_id};
                 } else if (data.type === 'camera_status') {
