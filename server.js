@@ -14,6 +14,10 @@ const bucketName = process.env.FIREBASE_STORAGE_BUCKET;
 if (!bucketName) throw new Error('FIREBASE_STORAGE_BUCKET missing');
 initializeApp({credential:applicationDefault(), storageBucket:bucketName});
 const db = getFirestore(), bucket = getStorage().bucket();
+const {createDeviceMonitor, dogName} = require('./huntcam_settings');
+const deviceMonitor = createDeviceMonitor({db, Timestamp, devices,
+  enabled: process.env.HUNTCAM_PUSH_ENABLED === 'true',
+  collection: process.env.HUNTCAM_PUSH_COLLECTION || 'ff_push_notifications'});
 const {createPushBridge} = require('./huntcam_push');
 const pushBridge = createPushBridge({
   db, Timestamp,
@@ -124,6 +128,14 @@ const server=http.createServer(async(req,res)=>{
   try {
     const path=new URL(req.url,'http://localhost').pathname;
     if(path==='/health') return json(res,200,{status:'ok',version:'huntcam-storage-1'});
+    if (path === '/api/device-status') {
+      const d = deviceForRequest(req);
+      if (!d) return json(res, 401, {error:'Unauthorized'});
+      if (req.method !== 'POST') return json(res, 405, {error:'Method not allowed'});
+      deviceMonitor.battery(d, await readJson(req));
+      await deviceMonitor.flush(d);
+      return json(res, 200, {ok:true});
+    }
     if(!path.startsWith('/api/detections')) return json(res,404,{error:'Not found'});
     const longVideo = path.match(/^\/api\/detections\/([a-f0-9]{64})\/video-(long|3m)$/);
     const longKind = longVideo && 'video_' + longVideo[2];
@@ -160,7 +172,8 @@ const server=http.createServer(async(req,res)=>{
     if(!d) {req.resume(); return json(res,401,{error:'Unauthorized'});}
     if(req.method==='POST' && path==='/api/detections') {
       const data=await readJson(req), id=observationId(d.device_id,data.event_id), n=normalizeDetection(data);
-      const doc={owner_uid:d.owner_uid,device_id:d.device_id,dog_name:d.dog_name,
+      const owner = (await db.collection('users').doc(d.owner_uid).get()).data() || {};
+      const doc={owner_uid:d.owner_uid,device_id:d.device_id,dog_name:dogName(owner,d.device_id,d.dog_name),
         event_id:data.event_id,animal_type:n.animal_type,confidence:n.confidence,
         detected_at:Timestamp.fromMillis(n.timestamp*1000),created_at:Timestamp.now(),
         video_expires_at:Timestamp.fromMillis(n.timestamp*1000 + videoTtlMs),
@@ -254,7 +267,10 @@ function sensorSubscribers(device) {
     (client.role === 'viewer' || client.role === 'telemetry'));
 }
 wss.on('connection',ws=>{
-  ws.isAlive=true; ws.on('pong',()=>ws.isAlive=true);
+  ws.isAlive=true; ws.on('pong',()=>{
+    ws.isAlive=true;
+    if (ws.device && ws.role === 'sensor') deviceMonitor.seen(ws.device);
+  });
   const timeout=setTimeout(()=>ws.close(1008,'Authentication required'),10000);
   let busy=false, expires;
   ws.on('error',()=>{});
@@ -278,6 +294,10 @@ wss.on('connection',ws=>{
           ws.device=d; ws.role=data.role;
         } else throw new Error('role');
         clearTimeout(timeout); send(ws,{type:'auth_ok'});
+        if (ws.role === 'sensor') {
+          deviceMonitor.connected(ws.device, true);
+          void deviceMonitor.sweep();
+        }
         if(ws.role==='viewer') announceViewer(ws);
         if(ws.role==='video') for(const viewer of group(ws.device,'viewer')) send(ws,{type:'viewer_ready',session_id:viewer.sessionId});
         return;
@@ -285,7 +305,11 @@ wss.on('connection',ws=>{
       const d=ws.device;
       if(ws.role==='sensor') {
         let outgoing = data;
-        if(data.type==='detection') normalizeDetection(data);
+        if(data.type==='device_status') {
+          deviceMonitor.battery(d, data);
+          outgoing = {type:'device_status', device_id:d.device_id,
+            battery_percent:data.battery_percent};
+        } else if(data.type==='detection') normalizeDetection(data);
         else if(data.type==='location') {
           if(typeof data.latitude!=='number' || typeof data.longitude!=='number' || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude) || Math.abs(data.latitude)>90 || Math.abs(data.longitude)>180) throw new Error('gps');
         } else if(data.type==='bark_status') {
@@ -298,6 +322,7 @@ wss.on('connection',ws=>{
             device_id: d.device_id,
           };
         } else return;
+        deviceMonitor.seen(d);
         // Persistence goes through authenticated HTTP API and durable CM5 outbox.
         for(const viewer of sensorSubscribers(d)) send(viewer,outgoing);
       }else if(ws.role==='viewer') {
@@ -312,10 +337,18 @@ wss.on('connection',ws=>{
   });
   ws.on('close',()=>{
     clearTimeout(timeout); clearTimeout(expires);
+    if (ws.device && ws.role === 'sensor') {
+      const another = [...wss.clients].some(c => c !== ws && c.role === 'sensor' &&
+        c.device?.device_id === ws.device.device_id && c.readyState === WebSocket.OPEN);
+      if (!another) deviceMonitor.connected(ws.device, false);
+    }
     if(ws.role==='viewer') for(const video of group(ws.device,'video')) send(video,{type:'viewer_gone',session_id:ws.sessionId});
     if(ws.role==='video') for(const viewer of group(ws.device,'viewer')) send(viewer,{type:'video_offline'});
   });
 });
+const deviceSweep = setInterval(() => { void deviceMonitor.sweep(); }, 15000);
+server.on('close', () => clearInterval(deviceSweep));
+void deviceMonitor.sweep();
 const pushSweep = setInterval(() => { void pushBridge.sweep(); }, 5000);
 server.on('close', () => clearInterval(pushSweep));
 const videoSweep = setInterval(sweepExpiredVideos, 5 * 60 * 1000);

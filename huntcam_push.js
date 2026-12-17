@@ -1,4 +1,5 @@
 'use strict';
+const {allowsAnimal, dogName} = require('./huntcam_settings');
 
 // A durable queue bridge to FlutterFlow's deployed recipient-specific sender.
 // No FCM credentials or registration tokens are sent to the camera.
@@ -63,13 +64,19 @@ function createPushBridge({db, Timestamp, enabled, collection = 'ff_push_notific
         tx.update(jobRef, {pending: false, state: 'missing_detection'});
         return 'missing';
       }
-      const data = observation.data();
+      const data = {...observation.data()};
       if (data.owner_uid !== job.data().owner_uid || data.device_id !== job.data().device_id)
         throw new Error('Push ownership mismatch');
       if (notice.exists) {
         tx.update(jobRef, {pending: false, state: 'queued'});
         return 'existing';
       }
+      const user = (await tx.get(db.collection('users').doc(data.owner_uid))).data() || {};
+      if (!allowsAnimal(user, data.animal_type)) {
+        tx.update(jobRef, {pending:false, state:'suppressed_by_preferences'});
+        return 'suppressed';
+      }
+      data.dog_name = dogName(user, data.device_id, data.dog_name);
       if (!data.image_url && (job.data().not_before?.toMillis?.() ?? 0) > now())
         return 'waiting_photo';
       tx.create(noticeRef, payload(id, data));
