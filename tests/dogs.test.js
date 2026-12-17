@@ -33,6 +33,16 @@ test('empty own registry creates only its actual dog; other-user data is never r
   assert.equal((await f.dogs.list('nobody')).dogs.length,0);
   assert.equal(f.records.get('users/other/dogs/private').name,'Private');
 });
+test('legacy profiles with an absent or null name never write undefined device labels',async()=>{
+  const f=fixture();f.records.set('users/owner/dogs/legacy',{device_id:'sisu',name:null,detectionThreshold:0.8});
+  const result=await f.dogs.list('owner');assert.equal(result.dogs.find(d=>d.id==='legacy').name,'Sisu');
+  assert.equal(f.records.get('users/owner').huntcam_preferences.device_names.sisu.dog_name,'Sisu');
+  assert.equal(f.records.get('users/owner/dogs/legacy').detectionThreshold,0.8);
+  f.records.set('users/owner/dogs/unnamed',{breed:'kept'});
+  await f.cameras.update('owner','spare',{dog_id:'unnamed'});
+  assert.equal(f.records.get('users/owner/dogs/unnamed').name,'Koira');
+  assert.equal(f.records.get('users/owner').huntcam_preferences.device_names.spare.dog_name,'Koira');
+});
 test('create retries are idempotent and reject reused request IDs with different contents',async()=>{
   const f=fixture();const body={name:'Uusi',breed:'Karjalankarhukoira',status:'rest',device_ids:[],request_id:'request_1234567890123456'};
   const first=await f.dogs.create('owner',body);const second=await f.dogs.create('owner',body);
