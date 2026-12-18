@@ -152,6 +152,7 @@ async function serverFixture() {
       if(id==='./huntcam_history')return require('../huntcam_history');
       if(id==='./huntcam_cameras')return require('../huntcam_cameras');
       if(id==='./huntcam_dogs')return require('../huntcam_dogs');
+      if(id==='./huntcam_video_requests')return require('../huntcam_video_requests');
       if(id==='./huntcam_settings')return {createDeviceMonitor:opts=>createDeviceMonitor({...opts,now:f.now}),
         dogName:require('../huntcam_settings').dogName};
       return require(id);
@@ -212,4 +213,12 @@ test('real server mounts the dog API and rejects a device token as user identity
   const f=await serverFixture();
   assert.equal((await f.request({}, {}, '/api/dogs', 'GET')).status,401);
   assert.equal((await f.request({authorization:'Bearer cm5-secret'}, {}, '/api/dogs', 'GET')).status,401);
+});
+
+test('real server mounts owner video requests: browser preflight and device-token isolation', async () => {
+  const f = await serverFixture();
+  const path = '/api/detections/' + 'a'.repeat(64) + '/video-long';
+  assert.equal((await f.request({origin:'https://test-mode.example'}, {}, path, 'OPTIONS')).status,204);
+  assert.equal((await f.request({}, {}, path)).status,401);
+  assert.equal((await f.request({authorization:'Bearer cm5-secret'}, {}, path)).status,401);
 });
