@@ -56,6 +56,10 @@ const videoTtlMs = 5 * 24 * 60 * 60 * 1000;
 const videoExpired = data => data.video_state === 'expired' ||
   (data.video_expires_at?.toMillis?.() ?? Infinity) <= Date.now();
 let sweepingVideos = false;
+const {createVideoRequestHandler} = require('./huntcam_video_requests');
+const videoRequestHandler = createVideoRequestHandler({db, videoExpired,
+  verifyIdToken: token => getAuth().verifyIdToken(token, true)});
+
 
 async function sweepExpiredVideos() {
   if (sweepingVideos) return;
@@ -171,32 +175,8 @@ const server=http.createServer(async(req,res)=>{
     const longKind = longVideo && 'video_' + longVideo[2];
     if (longVideo && (req.method === 'OPTIONS' || req.method === 'POST') &&
         !req.headers['x-huntcam-device']) {
-      const origin = req.headers.origin;
-      const origins = (process.env.HUNTCAM_APP_ORIGINS || 'https://tm-prod.dreamflow.cloud').split(',');
-      if (origin && origins.includes(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization');
-      }
-      if (req.method === 'OPTIONS') return json(res, 204, {});
-      let uid;
-      try {
-        const bearer = (req.headers.authorization || '').replace(/^Bearer /, '');
-        ({uid} = await getAuth().verifyIdToken(bearer));
-      } catch {
-        return json(res, 401, {error:'Unauthorized'});
-      }
-      const ref = db.collection('detections').doc(longVideo[1]);
-      const snapshot = await ref.get();
-      if (!snapshot.exists || snapshot.data().owner_uid !== uid)
-        return json(res, 404, {error:'Not found'});
-      if (videoExpired(snapshot.data())) return json(res, 200, {state:'expired', url:''});
-      const state = snapshot.data()[longKind+'_state'] || 'unavailable';
-      if (state === 'recording' || state === 'ready') {
-        await ref.update({[longKind+'_requested']:true});
-      }
-      return json(res, 200, {state, url:snapshot.data()[longKind+'_url'] || ''});
+      await videoRequestHandler(req, res, longVideo[1], longKind);
+      return;
     }
     const d=deviceForRequest(req);
     if(!d) {req.resume(); return json(res,401,{error:'Unauthorized'});}
